@@ -1,0 +1,20 @@
+{
+  "name": "karaoke-party",
+  "version": "1.0.0",
+  "description": "Webserver for hosting local karaoke parties",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node lib/youtube.test.js"
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^5.3.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4"
+  }
+}

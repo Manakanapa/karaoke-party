@@ -85,7 +85,10 @@ entry = {
   title: "Song title from oEmbed (fallback: 'YouTube video')",
   thumbnail: "https://img.youtube.com/vi/<id>/hqdefault.jpg",
   clientId: "random id stored in the phone's localStorage",
-  addedAt: 1733000000000
+  addedAt: 1733000000000,
+  check: "pending" | "ok" | "unchecked",  // playback test on the TV PC (see 7.3)
+  checkCode: number|string|null,           // raw YouTube error code or "timeout", for logs/admin
+  checkReason: string|null                 // short human reason, e.g. "Copyright block (likely)"
 }
 
 state = {
@@ -140,7 +143,7 @@ Rules:
 | GET | `/admin` | admin page |
 | GET | `/api/state` | current state (minus clientIds) |
 | GET | `/api/lookup?url=...` | parse + oEmbed only, adds nothing: `{ videoId, title, author, thumbnail }` or 400/404/422 with a friendly `error` (see 7.2) |
-| POST | `/api/songs` | `{ name, url, clientId, check }` → 201 with the entry, or 400 with a friendly `error` string. `check` is the phone's playback-test result: `"ok"`, `"blocked"` or `"unknown"` (see 7.3) |
+| POST | `/api/songs` | `{ name, url, clientId }` → 201 with the entry (`check: "pending"`), or 400 with a friendly `error` string |
 | DELETE | `/api/songs/:id` | `{ clientId }`: a guest can remove their **own** queued song |
 | GET | `/api/qr.png` | QR code PNG of the guest URL |
 | GET | `/api/info` | `{ guestUrl }` |
@@ -151,11 +154,10 @@ Rules:
 - Max **2 queued songs per clientId** (constant `MAX_PER_GUEST`). Skipped when `testMode` is on.
 - Reject if the same `videoId` is already queued or currently playing. Skipped when `testMode` is on.
 - Run the same oEmbed lookup as `/api/lookup` (section 7.2) and reject on the same
-  errors, because guests could skip the phone check.
-- If `check === "blocked"`, reject with the "blocked" message from 7.4. The phone
-  should never send this, but don't trust it.
-- Save `check` on the entry (`entry.check`) so the admin page can show a ⚠️ next to
-  songs that couldn't be verified.
+  errors. Don't rely on the guest page having called `/api/lookup` first.
+- New entries get `check: "pending"` and go into the TV PC's test queue (section 7.3).
+- If the same `videoId` already passed the test earlier tonight, mark it `ok` straight
+  away. Keep a small in-memory cache of `videoId → result`. Don't cache `unchecked`.
 
 ### Socket.IO events
 Server → all clients:
@@ -163,10 +165,21 @@ Server → all clients:
   `mine` computed per guest socket if easy; otherwise the guest page can compare ids it
   saved locally).
 
+Guest → server:
+- `guest:hello` `{ clientId }`: so the server can send that phone its own notices
+
+Server → one guest:
+- `guest:notice` `{ kind: "ok" | "removed" | "warning", entryId, title, reason, position }`
+  (see 7.4)
+
 TV → server:
 - `display:hello`: the TV page registers (the server tracks whether a display is connected)
 - `display:ended` `{ entryId }`
 - `display:error` `{ entryId, code }`
+- `display:testResult` `{ entryId, videoId, result: "ok" | "error" | "timeout", code }`
+
+Server → TV only:
+- `display:test` `{ entryId, videoId }`: test-play this song in the hidden test player
 
 Admin → server (only accepted if the socket authenticated with the PIN):
 - `admin:auth` `{ pin }` → reply `{ ok }`
@@ -188,7 +201,7 @@ Admin → server (only accepted if the socket authenticated with the PIN):
 ### 6.1 Test mode
 A simple on/off switch on the admin page, for testing before the party.
 - **On:** anyone can queue unlimited songs, and the same video can be queued more than
-  once. Every other check still runs (link parsing, oEmbed, the phone playback test),
+  once. Every other check still runs (link parsing, oEmbed, the playback test on the TV PC),
   because those are what you're testing.
 - **Off (default):** normal party rules.
 - It's saved in `state.json`, so it survives restarts. Log a line in the console whenever
@@ -249,17 +262,35 @@ Server → TV only:
 
 ## 7. YouTube handling
 
-Every link goes through three checks: (1) the server parses the URL, (2) the server
-does an oEmbed lookup, and (3) the guest's phone tries playing it in a hidden embedded
-player. The guest only gets an "Add" button once the link passes. The TV's error
+Every link goes through three checks:
+1. The server parses the URL.
+2. The server does an oEmbed lookup.
+3. After the song is queued, **the TV PC test-plays it** in a hidden player, in the
+   same Chrome that will play it for real.
+
+The guest's phone gets the result and the reason within a few seconds. The TV's error
 handling stays as the last line of defense.
+
+> **Why not test on the phone?** An earlier version did, and ~90% of good videos
+> failed. Phone browsers block autoplay in small or hidden players, so the test
+> said nothing about whether the song would play on the TV. Don't move it back.
+
+### 7.0 Required: YouTube's Referer rule (Error 153)
+YouTube refuses to play embedded videos unless the page sends an HTTP `Referer`.
+Without it, the player shows **"Error 153 · Video player configuration error"**.
+- Send `Referrer-Policy: strict-origin-when-cross-origin` on every page. Check that
+  no middleware (e.g. `helmet`) overrides it with `no-referrer` or `same-origin`.
+- Add `referrerpolicy="strict-origin-when-cross-origin"` to every YouTube iframe.
+- Pass `origin: location.origin` in `playerVars`.
+- If **153** shows up in the logs, it means our setup is broken, not the video. Show
+  a red banner on the admin page: "YouTube setup error (153) — check Referrer-Policy".
 
 ### 7.1 Extract the video ID (`lib/youtube.js`)
 Accept all of these:
 - `https://www.youtube.com/watch?v=ID` (with extra params like `&t=30s&list=...`)
 - `https://m.youtube.com/watch?v=ID`
 - `https://music.youtube.com/watch?v=ID`
-- `https://youtu.be/ID?si=...`
+- `https://youtu.be/ID?si=...` (ignore any query params: `si=`, `is=`, `t=`, `feature=` and new ones YouTube adds)
 - `https://www.youtube.com/shorts/ID`
 - `https://www.youtube.com/embed/ID`
 - `https://www.youtube.com/live/ID`
@@ -274,67 +305,102 @@ Write a few quick unit checks (a simple `node lib/youtube.test.js` is fine).
 
 | oEmbed result | Meaning | Response |
 |---|---|---|
-| 200 | Exists and is public | return the details, continue to the phone check |
+| 200 | Exists and is public | return the details; the TV PC test runs after queuing |
 | 401 / 403 | Uploader disabled embedding, or the video is private | 422 "blocked" message (7.4) |
 | 404 / 400 | Deleted, never existed, or a typo | 404 "not found" message |
-| timeout / network error | Can't tell | return `{ videoId, title: "YouTube video", lookupFailed: true }` and let the phone check decide |
+| timeout / network error | Can't tell | return `{ videoId, title: "YouTube video", lookupFailed: true }` and let the TV PC test decide |
 
-oEmbed does **not** catch everything. Music-label (VEVO) restrictions,
+oEmbed does **not** catch everything. Music-label (copyright) restrictions,
 age-restricted videos and some region blocks still pass oEmbed but fail in
-the player. That's why the phone check below exists.
+the player. That's why the TV PC test below exists.
 
-### 7.3 Phone check: real playback test on the guest's phone
-The only reliable test is to try playing the video in an embedded player. The guest
-page does this before the song can be submitted:
+Keep the oEmbed status and pass it to the TV PC test result (7.4 uses it to explain
+failures).
 
-1. When the URL field changes (debounce 400 ms), parse the ID client-side using the
-   same rules as 7.1 (share the regexes; a copy in `guest.js` is fine). If it isn't a
-   YouTube link, show the "not a link" message right away.
-2. Call `/api/lookup`. If it errors, show the message and stop.
-3. Show a preview card with the thumbnail, title and channel, and the status
-   "Checking it plays…" with a spinner.
-4. Create a **hidden, muted** YouTube IFrame player (1×1 px, off-screen but not
-   `display:none`, because some browsers won't load hidden iframes) with
-   `playerVars: { autoplay: 1, mute: 1, playsinline: 1, controls: 0 }` and the video ID.
-   Reuse one player and call `loadVideoById` for later checks.
-5. Decide the result:
-   - `onStateChange` reaches **PLAYING (1)** → result **`ok`**. Then immediately
-     `stopVideo()`.
-   - `onError` with **101 or 150** → **`blocked`** (embedding not allowed, including
-     label and age restrictions).
-   - `onError` with **100** → **`blocked`** (removed or private).
-   - `onError` with **2 or 5** → **`unknown`**.
-   - Nothing within **10 seconds** → **`unknown`**. Some phones (iOS Low Power Mode,
-     data saver) refuse even muted autoplay.
-6. Ignore late events from a previous check by tagging each check with the video ID
-   and discarding events that don't match the current one.
-7. Load the IFrame API lazily, the first time someone pastes a link, so the page
-   opens fast.
+### 7.3 Playback test on the TV PC
+The display page keeps a **second, hidden test player** next to the main one.
 
-### 7.4 Feedback shown to the guest
-Show a status line under the preview card and enable or disable the button to match:
+1. **Test player:**
+   - 200×200 px, positioned off-screen (`left: -9999px`), **not** `display:none`.
+   - Always muted, and it never touches the main player.
+   - `playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, origin: location.origin }`,
+     plus the Referer rules from 7.0.
+2. **Test queue (on the server):** pending songs are tested **one at a time**, oldest
+   first, by sending `display:test` to the TV page. If the up-next song is still
+   pending when holding starts, test it first.
+3. **Running a test:**
+   - The TV page calls `loadVideoById` on the test player.
+   - Reaching **PLAYING** → `result: "ok"`, then immediately `stopVideo()`.
+   - `onError` → `result: "error"` plus the code.
+   - Nothing after **15 s** → `result: "timeout"`.
+   - Tag each test with its `entryId` and ignore late events from earlier tests.
+4. **After the result:** the server updates the entry and sends the guest a notice
+   (7.4). It also logs one line, e.g.:
+   `[check] Sarah · "Patient Zero Karaoke" · PahiEQmDYIk → error 150 (oEmbed 200) → REMOVED: copyright block (likely)`
+5. **No TV page connected:** songs stay `pending`. When the TV connects, it works
+   through the backlog. If a pending song reaches the front of the queue, it just plays.
+   The TV's error handling still catches failures.
+6. **While a song is playing:** keep testing. The test player is muted and tiny, and this
+   PC handles two streams easily. Pause the test queue during the last 15 seconds of
+   holding so the next song's start isn't slowed down.
 
-| Result | Status shown | Add button |
+### 7.4 Results, reasons and what the guest sees
+YouTube's error codes don't say "copyright" directly. Combine the error code with the
+oEmbed result to give the most likely reason, and say "likely" when it's a best guess.
+
+| Test result | oEmbed | `checkReason` (admin + log) | What happens | Guest's phone shows |
+|---|---|---|---|---|
+| PLAYING | any | `Tested OK` | `check: "ok"` | ✅ "Tested and ready! You're #3 in line." |
+| error 150 / 101 | 200 | `Copyright block (likely)`: the music label or rights owner doesn't allow this song outside YouTube. Age or region limits are less common causes. | **removed** | ❌ "**Blocked for copyright (likely).** The music label won't let this one play outside YouTube. Try another karaoke version!" + **Find a karaoke version** button |
+| error 150 / 101 | 401 / 403 | `Embedding turned off by uploader` | **removed** | ❌ "**The uploader has turned off playing outside YouTube.** Try another version!" + button |
+| error 100 | any | `Removed or private` | **removed** | ❌ "**This video has been removed or made private.**" + button |
+| error 2 | any | `Invalid video ID` | **removed** | ❌ "**That link doesn't work.** Try copying it again from YouTube's Share button." |
+| error 153 | any | `Setup problem (153, Referer)` | kept, `unchecked` + admin banner (7.0) | ⚠️ "Added! We couldn't test it yet." |
+| error 5 | any | `Player glitch (5)` | retry once after 5 s, then kept as `unchecked` | ⚠️ "Added! We couldn't test it, but it'll probably work." |
+| timeout | any | `No response in 15 s` | retry once, then kept as `unchecked` | ⚠️ same as above |
+| (any other code) | any | `Unknown error <code>` | kept as `unchecked` | ⚠️ same as above |
+
+Rules:
+- **Removed** songs leave the queue, and every screen updates. Send a `guest:notice` with
+  `kind: "removed"` and the reason to that guest's phone. The phone shows it as a card
+  that stays until the guest dismisses it. It's not a toast, because they may have
+  locked their phone.
+- If a removed song had already reached the front (holding), the countdown moves on to
+  the next song.
+- The guest page shows a small status next to each of the guest's own songs:
+  ⏳ Checking… / ✅ Ready / ⚠️ Not tested.
+- The **admin page** shows each song's ✅/⏳/⚠️ icon. Tapping it shows the `checkReason`
+  and raw code. Also add a **"Removed tonight"** list with the reasons, so you can see
+  what got blocked and why.
+- The "Find a karaoke version" button opens
+  `https://www.youtube.com/results?search_query=<title> karaoke` in a new tab.
+  Strip words like "Karaoke", "Instrumental" and "Lower Key" from the title first.
+
+### Guest page feedback before submitting
+Show these before the song is queued:
+
+| Situation | Status shown | Add button |
 |---|---|---|
 | not a link | ❌ "That doesn't look like a YouTube link. In YouTube, tap Share → Copy link." | disabled |
-| not found | ❌ "Can't find that video. It may have been deleted or made private." | disabled |
-| blocked | ❌ "YouTube won't let this video play outside YouTube. Try a karaoke-channel version!" + a **"Find a karaoke version"** button that opens `https://www.youtube.com/results?search_query=<title> karaoke` in a new tab | disabled |
-| checking | ⏳ "Checking it plays…" | disabled |
-| ok | ✅ "Good to go!" | enabled |
-| unknown | ⚠️ "Couldn't test it on your phone, but it'll probably work. We'll skip it if not." | enabled |
-| duplicate (from the state already on the phone; not checked in test mode) | ❌ "That song is already in the queue!" | disabled |
+| not found (oEmbed 404) | ❌ "Can't find that video. It may have been deleted or made private." | disabled |
+| embedding off (oEmbed 401/403) | ❌ "The uploader has turned off playing outside YouTube. Try another version!" + button | disabled |
+| looking up | ⏳ "Looking it up…" | disabled |
+| found | Preview card (thumbnail, title, channel) | enabled |
+| duplicate (not checked in test mode) | ❌ "That song is already in the queue!" | disabled |
 | guest at limit (not checked in test mode) | ❌ "You've got 2 songs queued already. Wait until one's been sung." | disabled |
 
-After a successful add, clear the URL field, keep the name, and show "You're #3 in line!"
+After a successful add, clear the URL field and keep the name. Show "Added! Checking it
+plays on the TV… ⏳", which updates to the ✅/❌/⚠️ result from the table above.
 
 ### 7.5 Playback on the TV (`display.js`)
 - Load the IFrame API. Create one player that fills the video area.
   - playerVars: `autoplay: 1, controls: 0, rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3`
 - When state becomes `playing` with a new `current.id`, call `loadVideoById`.
 - `onStateChange` with `YT.PlayerState.ENDED` → emit `display:ended`.
-- `onError` (codes 2, 5, 100, 101, 150) → emit `display:error`. The server sets the
-  `message` banner "Couldn't play <title> — YouTube blocks it outside YouTube.
-  Try a karaoke-channel version!" and advances.
+- Apply the Referer rules from 7.0 to the main player too.
+- `onError` (any code) → emit `display:error` with the code. The server uses the reason
+  table in 7.4 for the banner (e.g. "Skipped <title>: blocked for copyright (likely)")
+  and advances.
 - **Safety net:** if a video hasn't reached PLAYING within 15 seconds, treat it as an
   error. Many embed-blocked videos fail silently.
 - Autoplay with sound is blocked until the user interacts with the page. Show a big
@@ -384,11 +450,15 @@ After a successful add, clear the URL field, keep the name, and show "You're #3 
 - Mobile-first, big touch targets.
 - Form: **Your name** (remembered in localStorage) and **YouTube link** (paste) → **Add my song**.
 - Tip under the URL field: "Search YouTube for '<song> karaoke' and use the Share → Copy link button."
-- When a link is pasted, show a **preview card** below the field with the thumbnail,
-  title and channel, then the check status from 7.4. Run the check in sections 7.2–7.3.
-- The **Add my song** button is only enabled when the result is ✅ or ⚠️ and the
-  name is filled in.
-- On success, show "You're #3 in line!" On error, show the server's friendly message.
+- When a link is pasted, call `/api/lookup` and show a **preview card** below the field
+  with the thumbnail, title and channel. There's **no playback test on the phone**
+  (see 7.3).
+- The **Add my song** button is enabled once the preview card shows and the name is
+  filled in. Messages are in 7.4 under "Guest page feedback before submitting".
+- After adding, show "Added! Checking it plays on the TV… ⏳". It updates live to the
+  ✅ / ❌ (with the reason) / ⚠️ result from the 7.4 table.
+- The guest page sends `guest:hello` with its `clientId` when it connects, so
+  `guest:notice` messages reach it.
 - Below: the live running order (Now singing / Up next list). Highlight the guest's own
   songs and give each of them a "Remove" button.
 - A `clientId` is generated once with `crypto.randomUUID()` and stored in localStorage.
@@ -459,15 +529,17 @@ After a successful add, clear the URL field, keep the name, and show "You're #3 
 3. **TV page + playback:** layout, sidebar, YouTube player, the start overlay, and
    ended/error events.
    *Test:* a song plays, then the next one starts when it ends.
-4. **Link check on phones:** `/api/lookup`, the preview card, the hidden-player
-   playback test, the status messages and the button logic (sections 7.2–7.4).
-   *Test:* use the "Link check" test links in section 11 on both an iPhone and an
-   Android phone.
+4. **Link checks:** the Referer rules (7.0), `/api/lookup`, the preview card, the
+   hidden test player on the TV page, the test queue, failure reasons, guest notices
+   and the server log line (sections 7.0–7.4).
+   *Test:* use the "Link check" items in section 11. Watch the server console for the
+   `[check]` lines.
 5. **Holding screen + state machine:** server countdown, the waiting screen, and
    transitions. Use `HOLD_SECONDS=15` while testing.
    *Test:* the full loop runs on its own across 3 songs.
 6. **Admin page:** auth, the test mode switch, the Skip button, controls,
-   reorder/remove, pause/resume, and ⚠️ markers for unverified songs.
+   reorder/remove, pause/resume, the ✅/⏳/⚠️ check icons with reasons, the "Removed
+   tonight" list, and the Error 153 setup banner.
    (Tip: build the test mode switch first. It makes testing every later step easier.)
 7. **Polish:** QR codes, persistence/restart recovery, error banners, the 15 s
    no-play safety net, the festive theme, `start-karaoke.bat`.
@@ -484,16 +556,21 @@ After a successful add, clear the URL field, keep the name, and show "You're #3 
 
 **Link check:** find your own test links. Specific videos change over time, so don't
 hard-code them.
-- [ ] A normal karaoke-channel video (e.g. Sing King) → ✅ and Add is enabled
-- [ ] An official music video from a major label (VEVO) → usually ❌ blocked, with the
-      "Find a karaoke version" button. If it shows ✅, check that it really plays on the TV.
-- [ ] An age-restricted video → ❌ blocked
-- [ ] A made-up ID (e.g. `https://youtu.be/aaaaaaaaaaa`) → ❌ not found
+- [ ] **No `153` codes appear in the `[check]` log lines at all.** If any do, fix 7.0 first
+- [ ] 10 karaoke-channel videos (e.g. Sing King, Karaoke All Keys) → most show ✅ within
+      a few seconds, and the phone updates from ⏳ to ✅
+- [ ] An official music video from a major label (VEVO) → usually ❌ "Blocked for
+      copyright (likely)", removed from the queue, with the "Find a karaoke version" button
+- [ ] A made-up ID (e.g. `https://youtu.be/aaaaaaaaaaa`) → ❌ not found before submitting
 - [ ] Random text or a non-YouTube URL → ❌ not a link, instantly, with no network call
-- [ ] Pasting a second link quickly after the first shows only the second link's result
-- [ ] Turning on iOS Low Power Mode → ⚠️ unknown after 10 s, and Add is still enabled
-- [ ] Calling `POST /api/songs` directly with a blocked video's link (e.g. with curl)
-      is still rejected by the server's oEmbed check where possible
+- [ ] Links with extra params all parse: `?si=`, `?is=`, `&t=30s`, `&list=`
+- [ ] Pasting a second link quickly after the first shows only the second link's preview
+- [ ] A removed-song card stays on the guest's phone after locking and unlocking it
+- [ ] With the TV page closed, songs stay ⏳. Opening it works through the backlog
+- [ ] Testing runs while a song plays, with no sound or stutter on the TV
+- [ ] The admin page shows each song's check icon and reason, and the "Removed tonight" list
+- [ ] Calling `POST /api/songs` directly with a bad link (e.g. with curl) is still
+      rejected by the server
 - [ ] A song added while the screen is "waiting" starts the holding countdown
 - [ ] Removing the only queued song during holding → back to waiting
 - [ ] Pause and resume work in both holding and playing

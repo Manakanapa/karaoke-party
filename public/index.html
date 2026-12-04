@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1410">
+  <title>Karaoke Party</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="test-bar" class="test-bar hidden">Test mode — no limits</div>
+  <main class="page">
+    <header class="page-header">
+      <h1>🎤 Karaoke <span class="accent">Party</span></h1>
+      <p>Add your song to the queue</p>
+    </header>
+
+    <div id="notices" aria-live="polite"></div>
+
+    <form id="song-form" class="card" autocomplete="off" novalidate>
+      <label for="name">Your name</label>
+      <input id="name" type="text" maxlength="30" placeholder="e.g. Sarah" autocomplete="nickname" required>
+
+      <label for="url">YouTube link</label>
+      <input id="url" type="url" inputmode="url" placeholder="Paste the link here" required>
+      <p class="tip">Search YouTube for "&lt;song&gt; karaoke" and use the Share → Copy link button.</p>
+      <div id="channels" class="channels hidden">
+        <span class="channels-label">Good karaoke channels:</span>
+        <div id="channel-links" class="channel-links"></div>
+      </div>
+
+      <div id="preview" class="preview hidden">
+        <img id="pv-thumb" alt="">
+        <div class="meta">
+          <div id="pv-title" class="title"></div>
+          <div id="pv-channel" class="channel"></div>
+        </div>
+      </div>
+      <div id="status" class="status hidden" role="status" aria-live="polite">
+        <span id="status-text"></span>
+        <a id="karaoke-btn" class="btn btn-gold hidden" target="_blank" rel="noopener">🔎 Find a karaoke version</a>
+      </div>
+
+      <button id="add-btn" class="btn btn-primary" type="submit" disabled>Add my song</button>
+      <div id="result" class="result hidden" role="alert"></div>
+    </form>
+
+    <section class="card">
+      <h2>Now singing</h2>
+      <div id="now"></div>
+    </section>
+
+    <section class="card">
+      <h2>Up next <span id="next-countdown" class="countdown-inline"></span></h2>
+      <ol id="queue" class="song-list"></ol>
+      <p id="queue-empty" class="empty">Nobody's queued yet. Be the first!</p>
+    </section>
+  </main>
+
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/guest.js"></script>
+</body>
+</html>

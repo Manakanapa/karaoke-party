@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karaoke TV</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="tv">
+  <div id="test-badge" class="test-badge hidden">TEST MODE</div>
+
+  <div class="tv-layout">
+    <main class="stage" id="stage">
+      <div id="player-wrap" class="offstage"><div id="player-box"><div id="player"></div></div></div>
+
+      <div id="snow" class="snow"></div>
+
+      <section id="holding" class="screen holding hidden">
+        <div class="smallcaps">Up next</div>
+        <div id="h-singer" class="singer"></div>
+        <div id="h-song" class="song"></div>
+        <div class="row">
+          <img id="h-thumb" class="thumb" alt="">
+          <div>
+            <div id="h-count" class="countdown">2:00</div>
+            <div id="h-grab" class="grab-mic hidden">🎤 Grab the mic!</div>
+          </div>
+          <div class="qr-block">
+            <img src="/api/qr.png" alt="QR code to add a song">
+            <div class="caption">Scan to add your song</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="waiting" class="screen waiting">
+        <h1>Scan to add a song 🎄</h1>
+        <div class="qr-block"><img src="/api/qr.png" alt="QR code to add a song"></div>
+        <div class="url guest-url"></div>
+      </section>
+
+      <div id="paused" class="paused-overlay hidden">⏸ Paused</div>
+      <div id="banner" class="banner"></div>
+    </main>
+
+    <aside class="sidebar">
+      <div class="sb-now">
+        <h2>Now singing</h2>
+        <div id="sb-who" class="who">—</div>
+        <div id="sb-what" class="what"></div>
+      </div>
+      <div class="sb-queue">
+        <h2>Up next</h2>
+        <ol id="sb-list"></ol>
+        <div id="sb-more" class="more"></div>
+      </div>
+      <div class="sb-join">
+        <img src="/api/qr.png" alt="">
+        <div>
+          <div class="t">Add a song</div>
+          <div class="u guest-url"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="start-overlay" class="start-overlay">
+    <div>
+      <button id="start-btn" type="button">🎤 Start the show</button>
+      <p>Click once so the TV is allowed to play sound.</p>
+    </div>
+  </div>
+  <!-- Hidden, muted player that test-plays queued songs (plan 7.3). Off-screen, not display:none. -->
+  <div id="test-host" style="position:fixed;left:-9999px;top:0;width:200px;height:200px;overflow:hidden" aria-hidden="true"><div id="test-player"></div></div>
+  <div id="tv-status" class="tv-status hidden">Reconnecting to the server…</div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/display.js"></script>
+</body>
+</html>

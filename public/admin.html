@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1410">
+  <meta name="robots" content="noindex">
+  <title>Karaoke Admin</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- PIN prompt -->
+  <form id="pin-view" class="page pin-box" autocomplete="off">
+    <h1>🔑 Host controls</h1>
+    <label for="pin">Admin PIN</label>
+    <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" autofocus required>
+    <button class="btn btn-primary" type="submit">Unlock</button>
+    <div id="pin-error" class="pin-error" role="alert"></div>
+  </form>
+
+  <!-- Admin controls -->
+  <main id="admin-view" class="page admin-page hidden">
+    <header class="page-header">
+      <h1>🎛️ Karaoke <span class="accent">Host</span></h1>
+    </header>
+
+    <div id="setup-banner" class="setup-banner hidden" role="alert">
+      <span>YouTube setup error (153) — check Referrer-Policy</span>
+      <button id="setup-dismiss" class="btn btn-small" type="button">Dismiss</button>
+    </div>
+
+    <div id="test-toggle" class="toggle" role="switch" aria-checked="false" tabindex="0">
+      <span>Test mode: unlimited songs, duplicates allowed</span>
+      <span class="switch"></span>
+    </div>
+
+    <section class="card status-line">
+      <div><span id="phase" class="phase">waiting</span> <span id="tv-state" class="tv-state"></span></div>
+      <div id="count" class="big-count hidden"></div>
+      <div id="current"></div>
+    </section>
+
+    <section class="card">
+      <h2>Controls</h2>
+      <div class="control-grid">
+        <button id="start-now" class="btn" type="button">▶ Start now</button>
+        <button id="add-time" class="btn" type="button">+30 s</button>
+        <button id="pause" class="btn" type="button">⏸ Pause</button>
+      </div>
+      <form id="hold-form" class="hold-row">
+        <label for="hold" style="margin:0">Hold time</label>
+        <input id="hold" type="number" min="10" max="600" step="5" inputmode="numeric">
+        <span>s</span>
+        <button class="btn btn-small" type="submit">Set</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Queue (<span id="queue-count">0</span>)</h2>
+      <ol id="queue" class="song-list"></ol>
+      <p id="queue-empty" class="empty">Queue is empty.</p>
+      <button id="clear" class="btn btn-small" type="button" style="margin-top:12px">🗑 Clear queue</button>
+    </section>
+
+    <section class="card">
+      <h2>Removed tonight (<span id="removed-count">0</span>)</h2>
+      <ol id="removed" class="song-list"></ol>
+      <p id="removed-empty" class="empty">Nothing removed by the playback test.</p>
+    </section>
+
+    <section class="card">
+      <h2>Tonight's history (<span id="history-count">0</span>)</h2>
+      <ol id="history" class="song-list"></ol>
+      <p id="history-empty" class="empty">Nothing sung yet.</p>
+    </section>
+
+    <div class="sticky-skip">
+      <button id="skip" class="btn btn-danger" type="button">⏭ Skip song</button>
+    </div>
+  </main>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

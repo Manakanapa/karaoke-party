@@ -155,3 +155,16 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Karaoke app runtime data (live queue, guest names)
+data/
+
+# Local settings and secrets
+.env
+
+# Chrome profile for an optional future "YouTube mode" (contains YouTube login)
+chrome-profile/
+
+# Windows clutter
+Thumbs.db
+desktop.ini
