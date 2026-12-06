@@ -17,6 +17,7 @@ between songs.
    > After each milestone, tell me how to test it.
 5. Work through the milestones in section 10 in order. Test each one before moving on.
 6. After milestone 1, copy `.env.example` to `.env` and set your own `ADMIN_PIN`.
+   Before milestone 8, add your `YOUTUBE_API_KEY` and `CATALOG_CHANNELS` (see 7.6).
    Never commit `.env`.
 
 ---
@@ -43,7 +44,12 @@ between songs.
 - Node's built-in `fetch` for YouTube oEmbed title lookups
 - No database. Keep state in memory and save it to a JSON file.
 
-Dependencies: `express`, `socket.io`, `qrcode`. Nothing else unless truly needed.
+- **YouTube Data API v3** (plain HTTPS calls with `fetch`, no Google client library) for
+  the song catalogue and the live search fallback (7.6–7.7)
+
+Dependencies: `express`, `socket.io`, `qrcode`. Optionally `minisearch` for song search
+(7.6). Nothing else unless truly needed. Add `"catalog": "node scripts/build-catalog.js"`
+to the `scripts` in `package.json`.
 
 ---
 
@@ -59,9 +65,15 @@ karaoke/
 ├── server.js              # Express + Socket.IO + state machine
 ├── lib/
 │   ├── youtube.js         # URL parsing, oEmbed lookup
-│   └── store.js           # load/save state.json
+│   ├── store.js           # load/save state.json
+│   ├── catalog.js         # load catalog.json, in-memory song search (7.6)
+│   └── ytsearch.js        # live YouTube search fallback + daily counter (7.7)
+├── scripts/
+│   └── build-catalog.js   # `npm run catalog`: downloads the channel catalogues (7.6)
 ├── data/
-│   └── state.json         # created at runtime
+│   ├── state.json         # created at runtime
+│   ├── catalog.json       # created by `npm run catalog`
+│   └── ytsearch.json      # live-search cache + today's usage count
 ├── public/
 │   ├── index.html         # guest phone page
 │   ├── guest.js
@@ -143,18 +155,23 @@ Rules:
 | GET | `/admin` | admin page |
 | GET | `/api/state` | current state (minus clientIds) |
 | GET | `/api/lookup?url=...` | parse + oEmbed only, adds nothing: `{ videoId, title, author, thumbnail }` or 400/404/422 with a friendly `error` (see 7.2) |
-| POST | `/api/songs` | `{ name, url, clientId }` → 201 with the entry (`check: "pending"`), or 400 with a friendly `error` string |
+| GET | `/api/search?q=...` | search the local catalogue (7.6) → up to 20 results `{ videoId, title, cleanTitle, channel, thumbnail, duration }`. No YouTube calls. |
+| GET | `/api/ytsearch?q=...` | live YouTube search fallback (7.7) → up to 10 results in the same shape, plus `{ remaining }`. Returns 429 with a friendly `error` when today's searches are used up. |
+| POST | `/api/songs` | `{ name, clientId }` plus **either** `url` (pasted link) **or** `videoId` (from search results) → 201 with the entry (`check: "pending"`), or 400 with a friendly `error` string |
 | DELETE | `/api/songs/:id` | `{ clientId }`: a guest can remove their **own** queued song |
 | GET | `/api/qr.png` | QR code PNG of the guest URL |
 | GET | `/api/info` | `{ guestUrl }` |
 
 ### Validation for POST /api/songs
 - Name: required, trimmed, 1–30 characters.
-- URL must give a valid 11-character video ID (see section 7).
+- Must give a valid 11-character video ID, either parsed from `url` (section 7.1) or
+  sent directly as `videoId`.
 - Max **2 queued songs per clientId** (constant `MAX_PER_GUEST`). Skipped when `testMode` is on.
 - Reject if the same `videoId` is already queued or currently playing. Skipped when `testMode` is on.
-- Run the same oEmbed lookup as `/api/lookup` (section 7.2) and reject on the same
-  errors. Don't rely on the guest page having called `/api/lookup` first.
+- If the video is in the catalogue (or the live-search cache), take its title from
+  there and skip oEmbed. Otherwise run the same oEmbed lookup as `/api/lookup` (section
+  7.2) and reject on the same errors. Don't rely on the guest page having called
+  `/api/lookup` first.
 - New entries get `check: "pending"` and go into the TV PC's test queue (section 7.3).
 - If the same `videoId` already passed the test earlier tonight, mark it `ok` straight
   away. Keep a small in-memory cache of `videoId → result`. Don't cache `unchecked`.
@@ -222,7 +239,13 @@ The repo is on GitHub, so **no secrets go in the code**.
   PORT=3000
   PUBLIC_URL=                # optional, e.g. http://192.168.1.50:3000
   HOLD_SECONDS=120
+  YOUTUBE_API_KEY=           # YouTube Data API v3 key (see 7.6). Needed for search.
+  CATALOG_CHANNELS=          # comma-separated channel links or @handles, e.g.
+                             # https://www.youtube.com/@SomeKaraokeChannel,@AnotherChannel
+  YTSEARCH_DAILY_LIMIT=95    # live searches allowed per day (Google's limit is 100)
   ```
+- **The YouTube API key** is a secret like the PIN. It's only used on the server: never
+  send it to a browser or include it in error messages or logs.
 - **The admin PIN:**
   - If `ADMIN_PIN` is missing or still `change-me`, the server generates a random
     4-digit PIN at startup and prints a clear warning: "No ADMIN_PIN set — using
@@ -410,6 +433,103 @@ plays on the TV… ⏳", which updates to the ✅/❌/⚠️ result from the tab
 - If the TV page reloads mid-song, it reloads the current video from the start.
   That's acceptable.
 
+### 7.6 Song catalogue: search without leaving the app
+Switching between the YouTube app and the karaoke page is the most annoying part for
+guests. To fix it, download the **full video list of one or two karaoke channels** in
+advance and search it locally.
+
+**No filtering.** Keep every video from the chosen channels. Don't pre-check embedding,
+region or anything else: the TV PC playback test (7.3) still checks each song when
+it's added. The only things skipped are "Private video" and "Deleted video"
+placeholders, because they have no title or ID to show.
+
+#### Getting a YouTube API key (one-time, done by the host)
+1. Go to console.cloud.google.com and create a project (e.g. "karaoke").
+2. **APIs & Services → Library →** enable **YouTube Data API v3**.
+3. **APIs & Services → Credentials → Create credentials → API key.**
+4. Edit the key: under **API restrictions**, restrict it to **YouTube Data API v3**.
+5. Put it in `.env` as `YOUTUBE_API_KEY=...`.
+
+Claude Code: print these steps if `npm run catalog` is run without a key.
+
+#### `scripts/build-catalog.js` (`npm run catalog`)
+- Read `CATALOG_CHANNELS` from `.env`. Accept channel URLs (`/@handle`, `/channel/UC…`,
+  `/c/name` → tell the user to use the @handle instead) or bare `@handles`.
+- For each channel:
+  1. `channels.list?part=snippet,contentDetails&forHandle=@handle` (or `id=UC…`) to get
+     the channel title and its **uploads playlist ID**
+     (`contentDetails.relatedPlaylists.uploads`).
+  2. Page through `playlistItems.list?part=snippet,contentDetails&playlistId=<uploads>&maxResults=50`
+     until there's no `nextPageToken`.
+  3. Get durations in batches of 50 IDs with `videos.list?part=contentDetails&id=...`.
+     This is for display only. Don't drop anything based on it.
+- Costs: about **1 quota unit per 50 videos** for each of steps 2 and 3, from the
+  10,000-units-a-day budget. This is separate from the 100-searches-a-day limit. A
+  5,000-video channel costs about 200 units.
+- Print progress (`Sing King: 1,250 / 4,980 videos…`), the total units used, and a
+  summary at the end.
+- Write `data/catalog.json` atomically (temp file, then rename):
+  ```js
+  {
+    builtAt: "2026-12-19T18:00:00Z",
+    channels: [{ id, handle, title, count }],
+    videos: [{ videoId, title, channel, thumbnail, duration /* seconds */, publishedAt }]
+  }
+  ```
+- If the script fails partway, keep the old `catalog.json`. Never leave a half-written file.
+- If two channels have the same video, keep it once.
+
+#### Loading and searching (`lib/catalog.js`)
+- Load `data/catalog.json` at startup. If it's missing, the app still works: the search
+  box shows "Song list not set up yet" and the live search and paste-a-link fallbacks
+  still work. Log the count, e.g. `Catalogue: 9,412 songs from 2 channels (built 3 days ago)`.
+- Build a search index **once** at startup:
+  - **Normalise:** lowercase, remove accents, `&` → `and`, drop punctuation except
+    apostrophes, then drop apostrophes too ("don't" → "dont").
+  - **`cleanTitle`** for display: remove karaoke boilerplate (case-insensitive):
+    "karaoke", "instrumental", "version", "lyrics", "with lyrics", "official",
+    "lower key", "higher key", "original key", "male key", "female key", "lower",
+    "higher", "male", "female", "& original key", "backing vocals", "no lead vocal",
+    "HD", "4K", plus bracketed tags like "(Karaoke Version)" and "[HD]". Trim leftover
+    dashes and spaces. So "Wham! - Last Christmas Karaoke Instrumental Lower Higher
+    Female & Original Key" becomes "Wham! - Last Christmas".
+  - Keep the full title too. Search matches against the normalised clean title, the
+    full title and the channel name.
+- **Matching** (no external library needed; MiniSearch is allowed if it's simpler):
+  - Split the query into words. **Every** query word must match a word in the title,
+    either as a **prefix** ("chri" matches "christmas") or, for words of 4+ letters,
+    with **one typo** (Levenshtein distance ≤ 1, e.g. "chrismas").
+  - Word order doesn't matter ("christmas last" finds "Last Christmas").
+  - Ignore words like "karaoke", "the", "a" and "by" in the query.
+- **Ranking:**
+  1. The query appears as an exact phrase in the clean title
+  2. Words matched exactly, ahead of prefix matches, ahead of typo matches
+  3. Matches in the song-name part, ahead of the artist part (the text after " - ")
+  4. Shorter clean titles, then newer uploads
+- Return the top 20. Searching ~10,000 titles this way takes well under 50 ms, so no
+  caching is needed.
+- The admin page shows the catalogue's age and size. If it's **older than 30 days**,
+  show a warning: "Song list is X days old — run `npm run catalog`". YouTube's API
+  policies expect stored data to be refreshed regularly. A fresh pull also drops
+  deleted videos.
+
+### 7.7 Live YouTube search fallback (limited)
+For songs that aren't in the catalogue.
+- `GET /api/ytsearch?q=` calls `search.list?part=snippet&type=video&maxResults=10&q=<query> karaoke`.
+  Add "karaoke" only if the query doesn't already contain it. No other filters.
+- **Daily limit:** Google allows **100 searches a day**, resetting at **midnight US
+  Pacific time** (08:00 UK time). Count searches in `data/ytsearch.json` against the
+  current Pacific-time date. Stop at `YTSEARCH_DAILY_LIMIT` (default 95) to leave a margin.
+- **Cache** results by normalised query, saved in `data/ytsearch.json`. A repeated search
+  is free, and doesn't count toward the limit, for 7 days.
+- Only search when the guest **taps the button**, never while they type.
+- Rate-limit each `clientId` to 1 live search per 10 seconds.
+- When the limit is reached, return 429 "Today's YouTube searches are used up — paste a
+  link instead". The guest page then hides the button and opens the paste-a-link section.
+- The admin page shows "YouTube searches left today: 63 / 95".
+- Durations: one `videos.list` call for the 10 IDs (1 unit) is fine, and doesn't count
+  toward the search limit.
+
 ---
 
 ## 8. Page designs
@@ -448,13 +568,25 @@ plays on the TV… ⏳", which updates to the ✅/❌/⚠️ result from the tab
 
 ### 8.2 Guest phone page (`/`)
 - Mobile-first, big touch targets.
-- Form: **Your name** (remembered in localStorage) and **YouTube link** (paste) → **Add my song**.
-- Tip under the URL field: "Search YouTube for '<song> karaoke' and use the Share → Copy link button."
-- When a link is pasted, call `/api/lookup` and show a **preview card** below the field
-  with the thumbnail, title and channel. There's **no playback test on the phone**
-  (see 7.3).
-- The **Add my song** button is enabled once the preview card shows and the name is
-  filled in. Messages are in 7.4 under "Guest page feedback before submitting".
+- **Your name** field at the top (remembered in localStorage).
+- **Search is the main way to add a song.** Show a big search box: "🔎 Search for a
+  song or artist".
+  - Results appear **as you type**: debounce 200 ms, minimum 2 characters, using
+    `/api/search`.
+  - Each result is a row with the thumbnail, the **clean title** (large), the channel and
+    duration (small), and a big **Add** button.
+  - If the name is empty when Add is tapped, focus the name field with "Add your name
+    first 🙂". Keep the chosen song so they don't have to search again.
+  - The current guest's own queued songs show "Already in the queue" instead of Add.
+  - No results: "No matches in our song list."
+- Below the results: a **"Not here? Search all of YouTube"** button, showing "(63 left
+  today)". It runs `/api/ytsearch` with the same query and shows results in the same
+  format, labelled "From YouTube". It's hidden when the limit is used up.
+- At the bottom, a collapsed **"Paste a YouTube link instead"** section with the original
+  link box. Tip: "In YouTube, tap Share → Copy link." When a link is pasted, call
+  `/api/lookup` and show a **preview card** with the thumbnail, title and channel, plus
+  its own Add button. There's **no playback test on the phone** (see 7.3). Messages are
+  in 7.4 under "Guest page feedback before submitting".
 - After adding, show "Added! Checking it plays on the TV… ⏳". It updates live to the
   ✅ / ❌ (with the reason) / ⚠️ result from the 7.4 table.
 - The guest page sends `guest:hello` with its `clientId` when it connects, so
@@ -475,6 +607,8 @@ plays on the TV… ⏳", which updates to the ✅/❌/⚠️ result from the tab
 - Queue list with ↑ / ↓ / ✕ for each entry.
 - "Clear queue" button with confirmation.
 - History list of songs played tonight.
+- **Song list** panel: catalogue size, channels, age (with the 30-day warning from 7.6),
+  and "YouTube searches left today: 63 / 95".
 - Make it usable on the host's phone.
 
 ---
@@ -543,7 +677,11 @@ plays on the TV… ⏳", which updates to the ✅/❌/⚠️ result from the tab
    (Tip: build the test mode switch first. It makes testing every later step easier.)
 7. **Polish:** QR codes, persistence/restart recovery, error banners, the 15 s
    no-play safety net, the festive theme, `start-karaoke.bat`.
-8. **Rehearsal:** run through the checklist below.
+8. **Song search:** `npm run catalog` (7.6), catalogue loading and search, the
+   `/api/search` endpoint, the live YouTube fallback with its daily counter and cache
+   (7.7), the new guest page layout (8.2), and the admin "Song list" panel.
+   *Test:* the "Song search" items in section 11.
+9. **Rehearsal:** run through the checklist below.
 
 ---
 
@@ -593,6 +731,23 @@ hard-code them.
 - [ ] Skip while playing stops the video right away and moves on. Skip during holding
       drops the up-next song. Skip with an empty queue → waiting screen
 
+**Song search:**
+- [ ] `npm run catalog` without a key prints the API-key setup steps instead of crashing
+- [ ] `npm run catalog` downloads every video from each channel. The counts match the
+      channel pages roughly, and the units used are printed
+- [ ] Killing the script halfway leaves the previous `catalog.json` untouched
+- [ ] "last christmas", "christmas last", "chrismas wham" and "wham" all find Wham! - Last Christmas
+- [ ] Clean titles drop the karaoke boilerplate ("Lower Higher Female & Original Key" etc.)
+- [ ] Results appear while typing, in under half a second on a phone
+- [ ] Adding from search → ⏳ → ✅, exactly like a pasted link
+- [ ] The live YouTube search runs only on a tap, the counter goes down by 1, and repeating
+      the same search doesn't use another one
+- [ ] With the limit set to 2 in `.env`: the third search shows the "used up" message and
+      the paste-a-link section opens
+- [ ] With `catalog.json` deleted, the app still starts and live search and paste-a-link work
+- [ ] The API key never appears in the browser (check page source and network responses)
+      or in logs
+
 ---
 
 ## 12. Party-day checklist
@@ -605,6 +760,8 @@ hard-code them.
 - [ ] Run `start-karaoke.bat` and check that the QR code works from a guest's phone
 - [ ] Admin page open on your own phone
 - [ ] `.env` has your real `ADMIN_PIN` (not `change-me`)
+- [ ] **About a week before:** run `npm run catalog` so the song list is fresh. The admin
+      page should show it's less than 30 days old
 - [ ] **Test mode OFF** (no orange badge on the TV), and the queue cleared of test songs
 - [ ] Queue a "warm-up" song yourself to kick things off
 
@@ -613,7 +770,6 @@ hard-code them.
 ## 13. Optional extras (only after everything above works)
 
 - Quiet background music on the holding screen (a local MP3 folder, volume slider in admin)
-- A "Song search" box on the guest page (would need a YouTube Data API key, so skip unless wanted)
 - Round-robin ordering so people who haven't sung yet move ahead of repeat singers
 - An applause button on guest phones that shows emoji floating up on the TV
 - An end-of-night recap screen listing everyone who sang

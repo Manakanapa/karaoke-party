@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node lib/youtube.test.js"
+    "catalog": "node scripts/build-catalog.js",
+    "test": "node lib/youtube.test.js && node lib/catalog.test.js && node lib/catalog-channels.test.js"
   },
   "engines": {
     "node": ">=20.12"

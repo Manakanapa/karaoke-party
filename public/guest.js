@@ -1,4 +1,5 @@
-// Guest phone page: add a song, see the running order and the TV's playback-test result.
+// Guest phone page (plan 8.2): search the song list (or YouTube, or paste a
+// link), add a song, see the running order and the TV's playback-test result.
 // There's deliberately no playback test on the phone (plan 7.3): phones block
 // autoplay in small/hidden players, so it said nothing about the TV.
 'use strict';
@@ -77,6 +78,8 @@
     lookingUp: 'Looking it up…',
     duplicate: 'That song is already in the queue!',
     offline: "Couldn't reach the karaoke server. Are you on the party Wi-Fi?",
+    noMatches: 'No matches in our song list.',
+    notSetUp: 'Song list not set up yet.',
   };
   const limitMsg = (n) => `You've got ${n} songs queued already. Wait until one's been sung.`;
 
@@ -84,6 +87,13 @@
     const s = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
+  function fmtDuration(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = String(sec % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+  }
 
   function karaokeSearchUrl(title) {
     const words = String(title || '')
@@ -111,6 +121,9 @@
   const statusBox = $('status');
   const statusText = $('status-text');
   const karaokeBtn = $('karaoke-btn');
+  const qInput = $('q');
+  const ytBtn = $('yt-btn');
+  const paste = $('paste');
 
   nameInput.value = store.get('karaoke.name') || '';
 
@@ -122,18 +135,20 @@
   let link = { kind: 'none' }; // none|notLink|notFound|blocked|looking|found|error
   let lastAdded = null;        // { id, title } of the song this phone just added
 
+  /** Every queued (or playing) song with this video ID. */
+  const queuedWith = (videoId) => (state ? [state.current, ...state.queue].filter((e) => e && e.videoId === videoId) : []);
+
   // ---------- Link status (before submitting) ----------
-  function ruleError() {
-    if (!state || state.testMode || !link.videoId) return null;
-    const all = [state.current, ...state.queue].filter(Boolean);
-    if (all.some((e) => e.videoId === link.videoId)) return MSG.duplicate;
+  function ruleError(videoId) {
+    if (!state || state.testMode || !videoId) return null;
+    if (queuedWith(videoId).length) return MSG.duplicate;
     const mine = state.queue.filter((e) => e.mine).length;
     if (mine >= state.maxPerGuest) return limitMsg(state.maxPerGuest);
     return null;
   }
 
   function renderStatus() {
-    const rule = link.kind === 'found' ? ruleError() : null;
+    const rule = link.kind === 'found' ? ruleError(link.videoId) : null;
     let cls = '';
     let text = '';
     let showKaraoke = false;
@@ -167,8 +182,12 @@
     pv.classList.remove('hidden');
   }
 
-  /** The message under the Add button. kind: ok | bad | warn | pending */
-  function setResult(kind, text, extra) {
+  /**
+   * The message after adding a song. kind: ok | bad | warn | pending.
+   * `anchor` moves it next to where the song was added (search box or link form).
+   */
+  function setResult(kind, text, extra, anchor) {
+    if (anchor) anchor.after(resultEl);
     resultEl.textContent = '';
     if (!text) { resultEl.className = 'result hidden'; return; }
     resultEl.className = `result ${kind}`;
@@ -176,6 +195,234 @@
     else resultEl.textContent = text;
     if (extra) resultEl.append(extra);
   }
+
+  // ---------- Adding a song (search result or pasted link) ----------
+  let addingVideoId = null;
+
+  /** POST /api/songs. `song` is { videoId } or { url }. Returns true if it was added. */
+  async function addSong(song, anchor) {
+    const name = nameInput.value.trim();
+    if (!name || submitting) return false;
+    submitting = true;
+    addingVideoId = song.videoId || null;
+    updateResultButtons();
+    renderStatus();
+    try {
+      const res = await fetch('/api/songs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, clientId, ...song }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok) {
+        lastAdded = { id: body.id, title: body.title };
+        if (body.check === 'ok') setResult('ok', `✅ Tested and ready! You're #${body.position} in line.`, null, anchor);
+        else setResult('pending', 'Added! Checking it plays on the TV…', null, anchor);
+        resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return true;
+      }
+      setResult('bad', '❌ ' + (body.error || 'Something went wrong. Try again.'), body.searchUrl ? searchButton(body.searchUrl) : null, anchor);
+      resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch {
+      setResult('bad', '❌ ' + MSG.offline, null, anchor);
+    } finally {
+      submitting = false;
+      addingVideoId = null;
+      updateResultButtons();
+      renderStatus();
+    }
+    return false;
+  }
+
+  // ---------- "Add your name first 🙂" (keeps the chosen song) ----------
+  let pendingSong = null; // a search result waiting for the guest's name
+
+  function renderNameHint() {
+    const hint = $('name-hint');
+    hint.classList.toggle('hidden', !pendingSong);
+    if (!pendingSong) return;
+    const go = $('name-go');
+    go.textContent = `Add “${pendingSong.cleanTitle || pendingSong.title}”`;
+    go.disabled = !nameInput.value.trim() || submitting;
+  }
+
+  async function addPending() {
+    if (!pendingSong || !nameInput.value.trim()) return;
+    const song = pendingSong;
+    pendingSong = null;
+    renderNameHint();
+    nameInput.blur();
+    await addSong({ videoId: song.videoId }, qInput);
+  }
+
+  $('name-go').addEventListener('click', addPending);
+  nameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && pendingSong) { e.preventDefault(); addPending(); }
+  });
+
+  function onResultAdd(r) {
+    if (!nameInput.value.trim()) {
+      pendingSong = r;
+      renderNameHint();
+      nameInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      nameInput.focus({ preventScroll: true });
+      return;
+    }
+    addSong({ videoId: r.videoId }, qInput);
+  }
+
+  // ---------- Search results ----------
+  const resultButtons = { results: [], 'yt-results': [] }; // list id → [{ videoId, btn }]
+
+  function buttonState(videoId) {
+    const queued = queuedWith(videoId);
+    if (queued.some((e) => e.mine)) return { label: 'Already in the queue', disabled: true, cls: 'queued' };
+    if (queued.length && state && !state.testMode) return { label: 'In the queue', disabled: true, cls: 'queued' };
+    if (addingVideoId === videoId) return { label: 'Adding…', disabled: true, cls: '' };
+    return { label: 'Add', disabled: submitting, cls: '' };
+  }
+
+  function updateResultButtons() {
+    for (const { videoId, btn } of Object.values(resultButtons).flat()) {
+      const s = buttonState(videoId);
+      btn.textContent = s.label;
+      btn.disabled = s.disabled;
+      btn.classList.toggle('queued', s.cls === 'queued');
+      btn.classList.toggle('btn-primary', s.cls !== 'queued');
+    }
+  }
+
+  function renderResultList(list, results) {
+    const buttons = resultButtons[list.id] = [];
+    list.textContent = '';
+    for (const r of results) {
+      const li = el('li', 'result-row');
+      const img = el('img');
+      img.src = r.thumbnail || `https://i.ytimg.com/vi/${r.videoId}/mqdefault.jpg`;
+      img.alt = '';
+      img.loading = 'lazy';
+      const meta = el('div', 'meta');
+      const title = el('div', 'title', r.cleanTitle || r.title);
+      if (r.cleanTitle && r.cleanTitle !== r.title) title.title = r.title;
+      const sub = [r.channel, fmtDuration(r.duration)].filter(Boolean).join(' · ');
+      meta.append(title, el('div', 'sub', sub));
+      const btn = el('button', 'btn btn-primary add', 'Add');
+      btn.type = 'button';
+      btn.addEventListener('click', () => onResultAdd(r));
+      buttons.push({ videoId: r.videoId, btn });
+      li.append(img, meta, btn);
+      list.append(li);
+    }
+    updateResultButtons();
+  }
+
+  // ---------- Catalogue search (as you type) ----------
+  let query = '';          // the query the catalogue results are for
+  let searchToken = 0;
+  let searchTimer = null;
+  let catalogReady = true;
+  let searched = false;     // got catalogue results for `query`
+  let ytQuery = null;       // the query the YouTube results are for
+  let ytUsedUp = false;
+  let ytBusy = false;
+
+  function setMsg(id, text) {
+    const p = $(id);
+    p.textContent = text || '';
+    p.classList.toggle('hidden', !text);
+  }
+
+  function renderSearchChrome() {
+    const long = query.length >= 2;
+    const yt = state?.search?.youtube;
+    const ytAvailable = !!yt?.enabled && !ytUsedUp && (yt.remaining ?? 0) > 0;
+
+    if (!long) setMsg('search-msg', '');
+    else if (!catalogReady) setMsg('search-msg', MSG.notSetUp);
+    else if (searched && !$('results').children.length) setMsg('search-msg', MSG.noMatches);
+    else setMsg('search-msg', '');
+
+    ytBtn.classList.toggle('hidden', !(long && ytAvailable && ytQuery !== query));
+    ytBtn.disabled = ytBusy;
+    $('yt-left').textContent = ytBusy ? '' : `(${yt?.remaining ?? 0} left today)`;
+    ytBtn.firstChild.textContent = ytBusy ? 'Searching YouTube… ' : 'Not here? Search all of YouTube ';
+
+    const showYt = ytQuery === query && long;
+    $('yt-heading').classList.toggle('hidden', !showYt);
+    $('yt-results').classList.toggle('hidden', !showYt);
+  }
+
+  async function runSearch() {
+    const q = query;
+    const t = ++searchToken;
+    if (q.length < 2) {
+      searched = false;
+      renderResultList($('results'), []);
+      return renderSearchChrome();
+    }
+    try {
+      const res = await fetch('/api/search?q=' + encodeURIComponent(q));
+      const body = await res.json();
+      if (t !== searchToken) return; // the guest kept typing
+      catalogReady = body.catalogReady !== false;
+      searched = true;
+      renderResultList($('results'), body.results || []);
+    } catch {
+      if (t !== searchToken) return;
+      searched = false;
+      setMsg('search-msg', MSG.offline);
+      return;
+    }
+    renderSearchChrome();
+  }
+
+  qInput.addEventListener('input', () => {
+    query = qInput.value.trim();
+    if (ytQuery !== query) setMsg('yt-msg', '');
+    clearTimeout(searchTimer);
+    if (query.length < 2) { runSearch(); return; }
+    searchTimer = setTimeout(runSearch, 200);
+  });
+  qInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); runSearch(); qInput.blur(); }
+  });
+
+  // ---------- Live YouTube search (only on a tap, plan 7.7) ----------
+  function ytUsedUpNow(message) {
+    ytUsedUp = true;
+    setMsg('yt-msg', message || "Today's YouTube searches are used up — paste a link instead");
+    paste.open = true;
+    renderSearchChrome();
+    paste.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  ytBtn.addEventListener('click', async () => {
+    const q = query;
+    if (q.length < 2 || ytBusy) return;
+    ytBusy = true;
+    setMsg('yt-msg', '');
+    renderSearchChrome();
+    try {
+      const res = await fetch(`/api/ytsearch?q=${encodeURIComponent(q)}&clientId=${encodeURIComponent(clientId)}`);
+      const body = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (q === query) {
+          ytQuery = q;
+          renderResultList($('yt-results'), body.results || []);
+          if (!body.results?.length) setMsg('yt-msg', 'YouTube found nothing for that. Try different words?');
+        }
+      } else if (body.usedUp) {
+        ytUsedUpNow(body.error);
+      } else {
+        setMsg('yt-msg', body.error || "YouTube search didn't work just now — try again.");
+      }
+    } catch {
+      setMsg('yt-msg', MSG.offline);
+    } finally {
+      ytBusy = false;
+      renderSearchChrome();
+    }
+  });
 
   // ---------- Link lookup ----------
   let debounce = null;
@@ -231,37 +478,18 @@
   nameInput.addEventListener('input', () => {
     store.set('karaoke.name', nameInput.value.trim());
     renderStatus();
+    renderNameHint();
   });
 
-  // ---------- Submit ----------
   $('song-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (addBtn.disabled) return;
-    submitting = true;
     addBtn.textContent = 'Adding…';
-    renderStatus();
-    try {
-      const res = await fetch('/api/songs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: nameInput.value.trim(), url: urlInput.value.trim(), clientId }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (res.ok) {
-        urlInput.value = '';
-        resetLink();
-        lastAdded = { id: body.id, title: body.title };
-        if (body.check === 'ok') setResult('ok', `✅ Tested and ready! You're #${body.position} in line.`);
-        else setResult('pending', 'Added! Checking it plays on the TV…');
-      } else {
-        setResult('bad', '❌ ' + (body.error || 'Something went wrong. Try again.'), body.searchUrl ? searchButton(body.searchUrl) : null);
-      }
-    } catch {
-      setResult('bad', '❌ ' + MSG.offline);
-    } finally {
-      submitting = false;
-      addBtn.textContent = 'Add my song';
-      renderStatus();
+    const added = await addSong({ url: urlInput.value.trim() }, $('result-anchor'));
+    addBtn.textContent = 'Add my song';
+    if (added) {
+      urlInput.value = '';
+      resetLink();
     }
   });
 
@@ -405,13 +633,23 @@
   setInterval(tick, 250);
 
   // ---------- Socket ----------
+  let firstState = true;
   const socket = io({ auth: { clientId } });
   socket.on('connect', () => socket.emit('guest:hello', { clientId }));
   socket.on('state', (s) => {
     state = s;
     clockOffset = s.serverTime - Date.now();
+    const search = s.search || {};
+    catalogReady = !!search.catalog?.ready;
+    if (firstState) {
+      firstState = false;
+      // No song list and no YouTube search: the link box is the only way in.
+      if (!catalogReady && !search.youtube?.enabled) paste.open = true;
+    }
     renderQueue();
-    renderStatus(); // limits/duplicates may have changed
+    renderStatus();       // limits/duplicates may have changed
+    updateResultButtons(); // "Already in the queue"
+    renderSearchChrome();
   });
   socket.on('guest:notice', onNotice);
   socket.on('connect_error', () => {
@@ -420,4 +658,5 @@
 
   renderNotices();
   renderStatus();
+  renderSearchChrome();
 })();

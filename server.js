@@ -11,22 +11,16 @@ const QRCode = require('qrcode');
 const youtube = require('./lib/youtube');
 const checks = require('./lib/checks');
 const store = require('./lib/store');
+const catalog = require('./lib/catalog');
+const ytsearch = require('./lib/ytsearch');
+const ytapi = require('./lib/ytapi');
+const adhoc = require('./lib/adhoc');
+const catalogChannels = require('./lib/catalog-channels');
+const { env } = require('./lib/env'); // loads .env (plan 6.2)
 
 // ---------------------------------------------------------------------------
 // Settings (.env)
 // ---------------------------------------------------------------------------
-try {
-  process.loadEnvFile(path.join(__dirname, '.env'));
-} catch (err) {
-  if (err.code !== 'ENOENT') console.warn(`Couldn't read .env: ${err.message}`);
-}
-
-/** Read an env var, dropping any trailing "# comment" left by the .env parser. */
-function env(name) {
-  const raw = process.env[name];
-  if (raw == null) return '';
-  return String(raw).replace(/(^|\s+)#.*$/, '').trim();
-}
 
 const PORT = parseInt(env('PORT'), 10) || 3000;
 const MAX_PER_GUEST = 2;
@@ -105,6 +99,11 @@ function parseChannels(raw) {
 }
 const SUGGESTED_CHANNELS = parseChannels(env('SUGGESTED_CHANNELS'));
 
+// Song search (plan 7.6–7.7). The API key stays on the server: never sent or logged.
+const YOUTUBE_API_KEY = env('YOUTUBE_API_KEY');
+ytsearch.init({ apiKey: YOUTUBE_API_KEY, dailyLimit: env('YTSEARCH_DAILY_LIMIT') || 95 });
+adhoc.load();
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -180,6 +179,7 @@ function publicState(clientId) {
     messageAt: state.messageAt,
     displayConnected: displaySockets.size > 0,
     maxPerGuest: MAX_PER_GUEST,
+    search: { catalog: catalog.info(), youtube: ytsearch.status() },
     serverTime: Date.now(),
   };
 }
@@ -451,7 +451,7 @@ function searchUrl(title) {
 
 function logCheck(entry, result, code, verdict) {
   const what = result === 'ok' ? 'PLAYING' : result === 'timeout' ? 'timeout' : `error ${code}`;
-  const oembed = entry.oembedStatus ?? 'failed';
+  const oembed = entry.source && entry.source !== 'link' ? `skipped, from ${entry.source}` : entry.oembedStatus ?? 'failed';
   console.log(`[check] ${entry.name} · "${entry.title}" · ${entry.videoId} → ${what} (oEmbed ${oembed}) → ${verdict}`);
 }
 
@@ -538,8 +538,67 @@ function onTestResult({ entryId, videoId, result, code } = {}) {
   const same = state.queue.filter((e) => e.videoId === entry.videoId && e.check === 'pending' && e !== entry);
   for (const e of [entry, ...same]) applyCheck(e, cls, code);
 
+  // Track how well live-search channels play on the TV (admin channels panel).
+  if (entry.channelId && (cls.action === 'ok' || cls.action === 'remove')) {
+    adhoc.recordTest(entry.channelId, cls.action === 'ok' ? 'ok' : 'blocked');
+    emitAdminChannels();
+  }
+
   pumpTests();
   changed();
+}
+
+// ---------------------------------------------------------------------------
+// Channels behind live YouTube search picks (admin only): spot good karaoke
+// channels and add them to CATALOG_CHANNELS in .env.
+// ---------------------------------------------------------------------------
+function channelsReport() {
+  const inCatalog = new Set(catalog.info().channels.map((c) => c.id).filter(Boolean));
+  let inEnv = [];
+  try {
+    inEnv = catalogChannels.current();
+  } catch (err) {
+    console.warn(`Couldn't read .env: ${err.message}`);
+  }
+  const lc = (s) => String(s || '').toLowerCase();
+  return adhoc.list().map((c) => ({
+    ...c,
+    status: inCatalog.has(c.id) ? 'library'
+      : inEnv.some((r) => r.id === c.id || (r.handle && c.handle && lc(r.handle) === lc(c.handle))) ? 'added'
+      : 'new',
+  }));
+}
+
+function emitAdminChannels(target) {
+  const report = channelsReport();
+  if (target) return target.emit('admin:channels', report);
+  for (const s of io.of('/').sockets.values()) if (s.data.isAdmin) s.emit('admin:channels', report);
+}
+
+async function addChannelToLibrary(channelId) {
+  const c = adhoc.list().find((x) => x.id === channelId);
+  if (!c) return { ok: false, error: "That channel isn't in the list." };
+  if (channelsReport().find((x) => x.id === channelId)?.status !== 'new') return { ok: true, already: true };
+  // Prefer the readable @handle in .env (1 API unit); fall back to the /channel/ link.
+  if (!c.handle && YOUTUBE_API_KEY) {
+    try {
+      const r = await ytapi.get(YOUTUBE_API_KEY, 'channels', { part: 'snippet', id: channelId });
+      const handle = r.items?.[0]?.snippet?.customUrl;
+      if (handle?.startsWith('@')) adhoc.setHandle(channelId, handle);
+    } catch (err) {
+      console.warn(`Couldn't look up the @handle for ${c.title || channelId}: ${err.message}`);
+    }
+  }
+  const handle = adhoc.list().find((x) => x.id === channelId)?.handle;
+  const link = handle ? `https://www.youtube.com/${handle}` : `https://www.youtube.com/channel/${channelId}`;
+  try {
+    catalogChannels.add(link);
+  } catch (err) {
+    console.error(`Couldn't update .env: ${err.message}`);
+    return { ok: false, error: `Couldn't update .env: ${err.message}` };
+  }
+  console.log(`📚 Added ${c.title || channelId} to CATALOG_CHANNELS in .env (${link}). Run "npm run catalog" to download its songs.`);
+  return { ok: true, link };
 }
 
 // ---------------------------------------------------------------------------
@@ -656,14 +715,39 @@ app.get('/api/lookup', async (req, res) => {
   res.json(details);
 });
 
+// Song search (plan 7.6): the local catalogue only, no YouTube calls.
+app.get('/api/search', (req, res) => {
+  const q = String(req.query.q || '').slice(0, 100);
+  if (!catalog.info().ready) return res.json({ results: [], catalogReady: false });
+  res.json({ results: q.trim().length >= 2 ? catalog.search(q) : [], catalogReady: true });
+});
+
+// Live YouTube search fallback (plan 7.7): only when a guest taps the button.
+app.get('/api/ytsearch', async (req, res) => {
+  const clientId = typeof req.query.clientId === 'string' && req.query.clientId
+    ? req.query.clientId.slice(0, 64)
+    : `ip:${req.ip}`;
+  const before = ytsearch.status().used;
+  const r = await ytsearch.search(req.query.q, clientId);
+  if (ytsearch.status().used !== before) changed(); // update "N left today" on every screen
+  if (!r.ok) {
+    const { ok, status, ...body } = r;
+    return res.status(status).json(body);
+  }
+  res.json({ results: r.results, remaining: r.remaining, cached: r.cached });
+});
+
 app.post('/api/songs', async (req, res) => {
-  const { url, clientId: rawClientId } = req.body || {};
+  const { url, videoId: rawVideoId, clientId: rawClientId } = req.body || {};
   const name = cleanName(req.body?.name);
   const clientId = typeof rawClientId === 'string' ? rawClientId.slice(0, 64) : '';
 
   if (!name) return res.status(400).json({ error: 'Please enter your name.' });
   if (name.length > 30) return res.status(400).json({ error: 'Name must be 30 characters or fewer.' });
-  const videoId = youtube.extractVideoId(String(url || ''));
+  // Either a pasted link (url) or a search result (videoId).
+  const videoId = url
+    ? youtube.extractVideoId(String(url))
+    : typeof rawVideoId === 'string' && youtube.ID_RE.test(rawVideoId) ? rawVideoId : null;
   if (!videoId) return res.status(400).json({ error: youtube.MESSAGES.notLink });
 
   // Already removed by the playback test earlier tonight? Say why straight away.
@@ -679,8 +763,25 @@ app.post('/api/songs', async (req, res) => {
   let err = limitError(videoId, clientId);
   if (err) return res.status(400).json({ error: err });
 
-  const info = await youtube.lookup(videoId);
-  if (!info.ok) return res.status(400).json({ error: info.error });
+  // Known from the catalogue or a cached live search? Use that title and skip oEmbed.
+  let info;
+  const fromCatalog = catalog.get(videoId);
+  const found = fromCatalog || ytsearch.get(videoId);
+  if (found) {
+    info = {
+      ok: true,
+      title: found.cleanTitle || found.title,
+      author: found.channel || '',
+      thumbnail: youtube.thumbnailFor(videoId),
+      oembedStatus: null,
+      source: fromCatalog ? 'catalogue' : 'YouTube search',
+      channelId: fromCatalog ? null : found.channelId || null,
+    };
+  } else {
+    info = await youtube.lookup(videoId);
+    if (!info.ok) return res.status(400).json({ error: info.error });
+    info.source = 'link';
+  }
 
   // Re-check after the await in case something changed meanwhile.
   err = limitError(videoId, clientId);
@@ -696,6 +797,8 @@ app.post('/api/songs', async (req, res) => {
     clientId,
     addedAt: Date.now(),
     oembedStatus: info.oembedStatus ?? null,
+    source: info.source,
+    channelId: info.channelId || null,
     check: 'pending',
     checkCode: null,
     checkReason: null,
@@ -706,6 +809,10 @@ app.post('/api/songs', async (req, res) => {
   }
   state.queue.push(entry);
   console.log(`➕ ${name} added "${entry.title}"${entry.check === 'ok' ? ' (already tested OK)' : ''}`);
+  if (entry.channelId) {
+    adhoc.recordQueued(entry.channelId, entry.author, entry.title);
+    emitAdminChannels();
+  }
   queueChanged();
   pumpTests();
   changed();
@@ -795,6 +902,15 @@ io.on('connection', (socket) => {
     socket.data.isAdmin = r.ok;
     if (r.ok) console.log(`🔑 Admin logged in from ${ip}`);
     if (typeof reply === 'function') reply(r);
+    if (r.ok) emitAdminChannels(socket);
+  });
+
+  socket.on('admin:addCatalogChannel', async ({ channelId } = {}, reply) => {
+    const done = typeof reply === 'function' ? reply : () => {};
+    if (!socket.data.isAdmin) return done({ ok: false, error: 'Not logged in.' });
+    if (!adhoc.CHANNEL_ID_RE.test(channelId || '')) return done({ ok: false, error: 'Bad channel.' });
+    done(await addChannelToLibrary(channelId));
+    emitAdminChannels();
   });
 
   for (const [name, fn] of Object.entries(admin)) {
@@ -843,7 +959,13 @@ server.listen(PORT, '0.0.0.0', () => {
   if (state.phase === 'paused') {
     console.log(`  ⏸  Restored ${state.queue.length} queued song(s). Press Resume on /admin to continue.`);
   }
-  console.log(`  Hold time between songs: ${state.holdSeconds} s\n`);
+  console.log(`  Hold time between songs: ${state.holdSeconds} s`);
+  catalog.load();
+  catalog.watch(() => { changed(); emitAdminChannels(); });
+  const yts = ytsearch.status();
+  console.log(yts.enabled
+    ? `  Live YouTube searches left today: ${yts.remaining} / ${yts.limit}\n`
+    : '  Live YouTube search: off (no YOUTUBE_API_KEY in .env)\n');
 });
 
 function shutdown() {

@@ -75,6 +75,18 @@
       <p id="history-empty" class="empty">Nothing sung yet.</p>
     </section>
 
+    <section class="card">
+      <h2>Song list</h2>
+      <div id="songlist" class="songlist-stats"></div>
+    </section>
+
+    <section class="card">
+      <h2>Channels from YouTube search (<span id="channels-count">0</span>)</h2>
+      <p class="channels-hint">Channels guests picked songs from with live YouTube search. Add good ones to the song list, then run <code>npm run catalog</code>.</p>
+      <ol id="channels" class="song-list channel-list"></ol>
+      <p id="channels-empty" class="empty">No songs picked from YouTube search yet.</p>
+    </section>
+
     <div class="sticky-skip">
       <button id="skip" class="btn btn-danger" type="button">⏭ Skip song</button>
     </div>

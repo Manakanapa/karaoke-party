@@ -474,3 +474,83 @@ body.test-mode .banner { top: 6vh; border-radius: 2vh; }
   background: var(--bg-2); border-radius: 8px; padding: 6px 8px;
 }
 .testing-now { font-size: .8rem; color: var(--gold); }
+
+/* ---------- Song search on the guest page (plan 8.2) ---------- */
+.visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+input.search-input {
+  width: 100%;
+  padding: 16px;
+  border-radius: 14px;
+  border: 2px solid var(--gold);
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 1.15rem;
+  -webkit-appearance: none;
+  appearance: none;
+}
+input.search-input::placeholder { color: var(--muted); }
+.search-msg { color: var(--muted); font-style: italic; margin: 12px 4px 0; }
+.search-card .result { margin: 12px 0 0; }
+
+.results { list-style: none; margin: 8px 0 0; padding: 0; }
+.result-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.result-row:last-child { border-bottom: 0; }
+.result-row img {
+  width: 88px; aspect-ratio: 16 / 9; object-fit: cover;
+  border-radius: 8px; flex-shrink: 0; background: #000;
+}
+.result-row .meta { flex: 1; min-width: 0; }
+.result-row .title { font-weight: 800; font-size: 1.05rem; line-height: 1.25; overflow-wrap: anywhere; }
+.result-row .sub { color: var(--muted); font-size: .8rem; margin-top: 2px; overflow-wrap: anywhere; }
+.result-row .add { flex-shrink: 0; min-width: 72px; min-height: 48px; padding: 10px 14px; }
+.result-row .add.queued {
+  min-width: 0; max-width: 108px; font-size: .78rem; line-height: 1.2;
+  background: var(--card-2); opacity: 1; color: var(--muted); cursor: default;
+}
+
+.btn-wide { display: block; width: 100%; margin-top: 14px; }
+.yt-btn { background: transparent; border: 1px dashed var(--gold); color: var(--gold); }
+.yt-left { font-weight: 600; opacity: .85; }
+.results-heading {
+  margin: 18px 0 0 !important;
+  font-size: .8rem; text-transform: uppercase; letter-spacing: 1.5px; color: #ff9aa5 !important;
+}
+
+.name-hint {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  background: rgba(245, 197, 66, .15); color: var(--gold); font-weight: 700;
+}
+.name-hint .btn { width: 100%; margin-top: 8px; overflow-wrap: anywhere; }
+
+.paste-card summary {
+  cursor: pointer; font-weight: 700; color: var(--muted);
+  list-style: none; min-height: 32px; display: flex; align-items: center; gap: 8px;
+}
+.paste-card summary::-webkit-details-marker { display: none; }
+.paste-card summary::before { content: "▸"; transition: transform .15s; }
+.paste-card[open] summary::before { transform: rotate(90deg); }
+.paste-card[open] summary { margin-bottom: 12px; color: var(--text); }
+
+/* ---------- Admin: song list panel ---------- */
+.songlist-stats { display: grid; gap: 6px; }
+.songlist-stats .big { font-size: 1.3rem; font-weight: 800; }
+.songlist-channels { color: var(--muted); font-size: .9rem; }
+.songlist-warn {
+  padding: 10px 12px; border-radius: 10px; font-weight: 700;
+  background: rgba(255, 138, 31, .2); color: #ffd1a6; border: 1px solid var(--orange);
+}
+.songlist-warn code, .songlist-stats code { background: rgba(0,0,0,.3); padding: 1px 6px; border-radius: 6px; }
+
+/* Admin: channels from live YouTube search */
+.channels-hint { color: var(--muted); font-size: .9rem; margin: 0 0 8px; }
+.channels-hint code, .channel-status code { background: rgba(0,0,0,.3); padding: 1px 6px; border-radius: 6px; }
+.channel-list a.who { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.channel-list .actions { align-items: center; }
+.channel-status { color: var(--muted); font-size: .85rem; text-align: right; }

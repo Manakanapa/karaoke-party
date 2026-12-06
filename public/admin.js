@@ -203,8 +203,97 @@
     $('history-count').textContent = state.history.length;
     $('history-empty').classList.toggle('hidden', state.history.length > 0);
 
+    renderSongList();
     tick();
   }
+
+  // Song list panel (plan 7.6–7.7, 8.3)
+  function renderSongList() {
+    const box = $('songlist');
+    box.textContent = '';
+    const cat = state.search?.catalog || {};
+    const yt = state.search?.youtube || {};
+    const code = (t) => el('code', '', t);
+
+    if (cat.ready) {
+      box.append(el('div', 'big', `${cat.count.toLocaleString()} songs`));
+      const chans = (cat.channels || []).map((c) => `${c.title} (${Number(c.count).toLocaleString()})`).join(' · ');
+      if (chans) box.append(el('div', 'songlist-channels', chans));
+      const days = cat.ageDays;
+      const age = days == null ? 'Age unknown' : days === 0 ? 'Downloaded today' : `Downloaded ${days} day${days === 1 ? '' : 's'} ago`;
+      box.append(el('div', '', age));
+      if (cat.stale) {
+        const w = el('div', 'songlist-warn', `Song list is ${days} days old — run `);
+        w.append(code('npm run catalog'));
+        box.append(w);
+      }
+    } else {
+      const w = el('div', 'songlist-warn', 'No song list yet. Guests can only paste links or use live YouTube search. Run ');
+      w.append(code('npm run catalog'), ' on the PC.');
+      box.append(w);
+    }
+
+    box.append(el('div', yt.enabled ? 'big' : '', yt.enabled
+      ? `YouTube searches left today: ${yt.remaining} / ${yt.limit}`
+      : 'Live YouTube search is off (no YOUTUBE_API_KEY in .env).'));
+  }
+
+  // Channels behind live YouTube search picks, with "Add channel to library"
+  let channels = [];
+  const adding = new Map(); // channelId → error text, or '' while the request runs
+
+  function renderChannels() {
+    const list = $('channels');
+    list.textContent = '';
+    for (const c of channels) {
+      const li = el('li');
+      const info = el('div', 'info');
+      const name = el('a', 'who', c.title || c.id);
+      name.href = c.handle ? `https://www.youtube.com/${c.handle}` : `https://www.youtube.com/channel/${c.id}`;
+      name.target = '_blank';
+      name.rel = 'noopener';
+      const stats = [`${c.queued} song${c.queued === 1 ? '' : 's'} picked`];
+      if (c.ok) stats.push(`✅ ${c.ok} played OK`);
+      if (c.blocked) stats.push(`❌ ${c.blocked} blocked`);
+      info.append(name, el('div', 'what', stats.join(' · ')));
+      if (c.lastSong) info.append(el('div', 'check-detail', `Last: ${c.lastSong}`));
+      const err = adding.get(c.id);
+      if (err) info.append(el('div', 'songlist-warn', err));
+
+      const actions = el('div', 'actions');
+      if (c.status === 'library') {
+        actions.append(el('span', 'channel-status', '📚 In library'));
+      } else if (c.status === 'added') {
+        const s = el('span', 'channel-status', '✔ Added — run ');
+        s.append(el('code', '', 'npm run catalog'));
+        actions.append(s);
+      } else {
+        const b = el('button', 'btn btn-small', adding.get(c.id) === '' ? 'Adding…' : 'Add channel to library');
+        b.type = 'button';
+        b.disabled = adding.get(c.id) === '';
+        b.addEventListener('click', () => {
+          if (!authed) return;
+          adding.set(c.id, '');
+          renderChannels();
+          socket.timeout(20000).emit('admin:addCatalogChannel', { channelId: c.id }, (timeoutErr, r = {}) => {
+            if (timeoutErr || !r.ok) adding.set(c.id, timeoutErr ? 'No reply from the server. Try again.' : r.error || "Couldn't add it.");
+            else adding.delete(c.id);
+            renderChannels();
+          });
+        });
+        actions.append(b);
+      }
+      li.append(info, actions);
+      list.append(li);
+    }
+    $('channels-count').textContent = channels.length;
+    $('channels-empty').classList.toggle('hidden', channels.length > 0);
+  }
+
+  socket.on('admin:channels', (list) => {
+    channels = Array.isArray(list) ? list : [];
+    renderChannels();
+  });
 
   function tick() {
     if (!state || !authed) return;

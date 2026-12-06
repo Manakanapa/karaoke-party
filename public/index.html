@@ -13,38 +13,65 @@
   <main class="page">
     <header class="page-header">
       <h1>🎤 Karaoke <span class="accent">Party</span></h1>
-      <p>Add your song to the queue</p>
+      <p>Find your song and add it to the queue</p>
     </header>
 
     <div id="notices" aria-live="polite"></div>
 
-    <form id="song-form" class="card" autocomplete="off" novalidate>
+    <section class="card">
       <label for="name">Your name</label>
-      <input id="name" type="text" maxlength="30" placeholder="e.g. Sarah" autocomplete="nickname" required>
-
-      <label for="url">YouTube link</label>
-      <input id="url" type="url" inputmode="url" placeholder="Paste the link here" required>
-      <p class="tip">Search YouTube for "&lt;song&gt; karaoke" and use the Share → Copy link button.</p>
-      <div id="channels" class="channels hidden">
-        <span class="channels-label">Good karaoke channels:</span>
-        <div id="channel-links" class="channel-links"></div>
+      <input id="name" type="text" maxlength="30" placeholder="e.g. Sarah" autocomplete="nickname" enterkeyhint="done" required>
+      <div id="name-hint" class="name-hint hidden" role="alert">
+        <div>Add your name first 🙂</div>
+        <button id="name-go" class="btn btn-primary" type="button" disabled></button>
       </div>
+    </section>
 
-      <div id="preview" class="preview hidden">
-        <img id="pv-thumb" alt="">
-        <div class="meta">
-          <div id="pv-title" class="title"></div>
-          <div id="pv-channel" class="channel"></div>
-        </div>
-      </div>
-      <div id="status" class="status hidden" role="status" aria-live="polite">
-        <span id="status-text"></span>
-        <a id="karaoke-btn" class="btn btn-gold hidden" target="_blank" rel="noopener">🔎 Find a karaoke version</a>
-      </div>
-
-      <button id="add-btn" class="btn btn-primary" type="submit" disabled>Add my song</button>
+    <!-- Search: the main way to add a song (plan 8.2) -->
+    <section class="card search-card">
+      <label for="q" class="visually-hidden">Search for a song or artist</label>
+      <input id="q" class="search-input" type="search" placeholder="🔎 Search for a song or artist"
+             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <div id="result" class="result hidden" role="alert"></div>
-    </form>
+      <p id="search-msg" class="search-msg hidden"></p>
+      <ul id="results" class="results" aria-label="Songs"></ul>
+
+      <button id="yt-btn" class="btn btn-wide yt-btn hidden" type="button">
+        Not here? Search all of YouTube <span id="yt-left" class="yt-left"></span>
+      </button>
+      <p id="yt-msg" class="search-msg hidden"></p>
+      <h2 id="yt-heading" class="results-heading hidden">From YouTube</h2>
+      <ul id="yt-results" class="results" aria-label="Songs from YouTube"></ul>
+    </section>
+
+    <!-- Fallback: paste a link -->
+    <details id="paste" class="card paste-card">
+      <summary>Paste a YouTube link instead</summary>
+      <form id="song-form" autocomplete="off" novalidate>
+        <label for="url">YouTube link</label>
+        <input id="url" type="url" inputmode="url" placeholder="Paste the link here" required>
+        <p class="tip">In YouTube, tap Share → Copy link.</p>
+        <div id="channels" class="channels hidden">
+          <span class="channels-label">Good karaoke channels:</span>
+          <div id="channel-links" class="channel-links"></div>
+        </div>
+
+        <div id="preview" class="preview hidden">
+          <img id="pv-thumb" alt="">
+          <div class="meta">
+            <div id="pv-title" class="title"></div>
+            <div id="pv-channel" class="channel"></div>
+          </div>
+        </div>
+        <div id="status" class="status hidden" role="status" aria-live="polite">
+          <span id="status-text"></span>
+          <a id="karaoke-btn" class="btn btn-gold hidden" target="_blank" rel="noopener">🔎 Find a karaoke version</a>
+        </div>
+
+        <button id="add-btn" class="btn btn-primary" type="submit" disabled>Add my song</button>
+        <div id="result-anchor"></div>
+      </form>
+    </details>
 
     <section class="card">
       <h2>Now singing</h2>
@@ -57,7 +84,6 @@
       <p id="queue-empty" class="empty">Nobody's queued yet. Be the first!</p>
     </section>
   </main>
-
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/guest.js"></script>
