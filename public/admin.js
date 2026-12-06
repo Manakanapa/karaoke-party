@@ -241,6 +241,7 @@
   // Channels behind live YouTube search picks, with "Add channel to library"
   let channels = [];
   const adding = new Map(); // channelId → error text, or '' while the request runs
+  const blocking = new Set(); // channelIds with a block/unblock request running
 
   function renderChannels() {
     const list = $('channels');
@@ -257,11 +258,34 @@
       if (c.blocked) stats.push(`❌ ${c.blocked} blocked`);
       info.append(name, el('div', 'what', stats.join(' · ')));
       if (c.lastSong) info.append(el('div', 'check-detail', `Last: ${c.lastSong}`));
+      if (c.onBlockList) {
+        info.append(el('div', 'check-detail', '🚫 Blocked: hidden from search, and guests can’t queue its songs.'));
+      } else if (c.blocked >= 2 && !c.ok) {
+        info.append(el('div', 'songlist-warn', 'Its songs have never played on the TV. Block it?'));
+      }
       const err = adding.get(c.id);
       if (err) info.append(el('div', 'songlist-warn', err));
 
       const actions = el('div', 'actions');
-      if (c.status === 'library') {
+      const blockBtn = el('button', c.onBlockList ? 'btn btn-small' : 'btn btn-small btn-danger',
+        blocking.has(c.id) ? '…' : c.onBlockList ? 'Unblock' : 'Block');
+      blockBtn.type = 'button';
+      blockBtn.disabled = blocking.has(c.id);
+      blockBtn.addEventListener('click', () => {
+        if (!authed) return;
+        blocking.add(c.id);
+        adding.delete(c.id);
+        renderChannels();
+        socket.timeout(10000).emit('admin:blockChannel', { channelId: c.id, block: !c.onBlockList }, (timeoutErr, r = {}) => {
+          blocking.delete(c.id);
+          if (timeoutErr || !r.ok) adding.set(c.id, timeoutErr ? 'No reply from the server. Try again.' : r.error || "Couldn't change it.");
+          renderChannels();
+        });
+      });
+
+      if (c.onBlockList) {
+        // A blocked channel can't be added to the library: unblock it first.
+      } else if (c.status === 'library') {
         actions.append(el('span', 'channel-status', '📚 In library'));
       } else if (c.status === 'added') {
         const s = el('span', 'channel-status', '✔ Added — run ');
@@ -283,6 +307,7 @@
         });
         actions.append(b);
       }
+      actions.append(blockBtn);
       li.append(info, actions);
       list.append(li);
     }

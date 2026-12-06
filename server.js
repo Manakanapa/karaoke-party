@@ -15,6 +15,7 @@ const catalog = require('./lib/catalog');
 const ytsearch = require('./lib/ytsearch');
 const ytapi = require('./lib/ytapi');
 const adhoc = require('./lib/adhoc');
+const blocklist = require('./lib/blocklist');
 const catalogChannels = require('./lib/catalog-channels');
 const { env } = require('./lib/env'); // loads .env (plan 6.2)
 
@@ -103,6 +104,7 @@ const SUGGESTED_CHANNELS = parseChannels(env('SUGGESTED_CHANNELS'));
 const YOUTUBE_API_KEY = env('YOUTUBE_API_KEY');
 ytsearch.init({ apiKey: YOUTUBE_API_KEY, dailyLimit: env('YTSEARCH_DAILY_LIMIT') || 95 });
 adhoc.load();
+blocklist.load();
 
 // ---------------------------------------------------------------------------
 // State
@@ -561,8 +563,13 @@ function channelsReport() {
     console.warn(`Couldn't read .env: ${err.message}`);
   }
   const lc = (s) => String(s || '').toLowerCase();
-  return adhoc.list().map((c) => ({
+  const picked = adhoc.list();
+  const others = blocklist.list()
+    .filter((b) => !picked.some((c) => c.id === b.id))
+    .map((b) => ({ id: b.id, title: b.title, queued: 0, ok: 0, blocked: 0, lastAt: 0, lastSong: '' }));
+  return [...picked, ...others].map((c) => ({
     ...c,
+    onBlockList: blocklist.has(c.id),
     status: inCatalog.has(c.id) ? 'library'
       : inEnv.some((r) => r.id === c.id || (r.handle && c.handle && lc(r.handle) === lc(c.handle))) ? 'added'
       : 'new',
@@ -719,7 +726,8 @@ app.get('/api/lookup', async (req, res) => {
 app.get('/api/search', (req, res) => {
   const q = String(req.query.q || '').slice(0, 100);
   if (!catalog.info().ready) return res.json({ results: [], catalogReady: false });
-  res.json({ results: q.trim().length >= 2 ? catalog.search(q) : [], catalogReady: true });
+  const results = q.trim().length >= 2 ? catalog.search(q).filter((r) => !blocklist.has(null, r.channel)) : [];
+  res.json({ results, catalogReady: true });
 });
 
 // Live YouTube search fallback (plan 7.7): only when a guest taps the button.
@@ -734,7 +742,8 @@ app.get('/api/ytsearch', async (req, res) => {
     const { ok, status, ...body } = r;
     return res.status(status).json(body);
   }
-  res.json({ results: r.results, remaining: r.remaining, cached: r.cached });
+  const results = r.results.filter((x) => !blocklist.has(x.channelId, x.channel));
+  res.json({ results, remaining: r.remaining, cached: r.cached });
 });
 
 app.post('/api/songs', async (req, res) => {
@@ -781,6 +790,15 @@ app.post('/api/songs', async (req, res) => {
     info = await youtube.lookup(videoId);
     if (!info.ok) return res.status(400).json({ error: info.error });
     info.source = 'link';
+  }
+
+  // Channel on the block list (its videos never play on the TV)?
+  if (blocklist.has(info.channelId, info.author)) {
+    console.log(`🚫 Refused "${info.title}" from blocked channel ${info.author || info.channelId}`);
+    return res.status(400).json({
+      error: `Songs from ${info.author || 'that channel'} don't play on the TV. Try a different version of the song.`,
+      searchUrl: searchUrl(info.title),
+    });
   }
 
   // Re-check after the await in case something changed meanwhile.
@@ -910,6 +928,23 @@ io.on('connection', (socket) => {
     if (!socket.data.isAdmin) return done({ ok: false, error: 'Not logged in.' });
     if (!adhoc.CHANNEL_ID_RE.test(channelId || '')) return done({ ok: false, error: 'Bad channel.' });
     done(await addChannelToLibrary(channelId));
+    emitAdminChannels();
+  });
+
+  socket.on('admin:blockChannel', ({ channelId, block } = {}, reply) => {
+    const done = typeof reply === 'function' ? reply : () => {};
+    if (!socket.data.isAdmin) return done({ ok: false, error: 'Not logged in.' });
+    if (!adhoc.CHANNEL_ID_RE.test(channelId || '')) return done({ ok: false, error: 'Bad channel.' });
+    const title = adhoc.list().find((c) => c.id === channelId)?.title
+      || blocklist.list().find((c) => c.id === channelId)?.title || channelId;
+    if (block) {
+      blocklist.block(channelId, title);
+      console.log(`🚫 Blocked channel ${title}: its songs are hidden from search and refused`);
+    } else {
+      blocklist.unblock(channelId);
+      console.log(`✅ Unblocked channel ${title}`);
+    }
+    done({ ok: true });
     emitAdminChannels();
   });
 
