@@ -7,18 +7,14 @@ if not exist node_modules (
   call npm install --omit=dev
 )
 
-echo Updating song catalogue...
-call npm run catalog
-if errorlevel 1 (
-  echo.
-  echo WARNING: Catalogue update failed - starting with the existing catalogue.
-  timeout /t 5 >nul
-)
+REM npm start = update the song catalogue (verbose), then run the server
+start "Karaoke Server" cmd /k npm start
 
-start "Karaoke Server" cmd /k node server.js
-
-REM Give the server a moment to start
-timeout /t 2 /nobreak >nul
+REM Wait until the server answers (the catalogue update runs first)
+echo Waiting for the server to start...
+:waitserver
+timeout /t 1 /nobreak >nul
+curl -s -o nul http://localhost:3000/display || goto waitserver
 
 REM Open the TV page fullscreen. Alt+F4 exits kiosk mode.
 REM If the TV is a second display, add --window-position=1920,0

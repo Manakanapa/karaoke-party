@@ -12,6 +12,9 @@ const { parseChannel } = require('../lib/catalog-channels');
 
 const FILE = path.join(__dirname, '..', 'data', 'catalog.json');
 const KEY = env('YOUTUBE_API_KEY');
+// --verbose / -v: log every API call and every progress step on its own line
+const VERBOSE = process.argv.includes('--verbose') || process.argv.includes('-v');
+const log = (...a) => { if (VERBOSE) console.log('  ·', ...a); };
 
 const KEY_STEPS = `
 No YouTube API key set. To get one (one-time, free):
@@ -30,16 +33,22 @@ let units = 0;
 const fmt = (n) => n.toLocaleString('en-GB');
 
 async function api(endpoint, params) {
+  const shown = Object.entries(params).filter(([k]) => k !== 'part').map(([k, v]) => `${k}=${v}`).join(' ');
+  log(`GET ${endpoint} ${shown}`);
+  const t = Date.now();
   const r = await yt.get(KEY, endpoint, params);
   units += 1; // channels / playlistItems / videos.list all cost 1 unit
+  log(`  → ${r.items?.length ?? 0} item(s) in ${Date.now() - t} ms · ${fmt(units)} unit(s) used so far`);
   return r;
 }
 
 function progress(text) {
-  if (process.stdout.isTTY) process.stdout.write(`\r  ${text}\x1b[K`);
+  if (VERBOSE) console.log(`  ${text}`);
+  else if (process.stdout.isTTY) process.stdout.write(`\r  ${text}\x1b[K`);
 }
 function progressDone(text) {
-  if (process.stdout.isTTY) process.stdout.write(`\r  ${text}\x1b[K\n`);
+  if (VERBOSE) console.log(`  ${text}`);
+  else if (process.stdout.isTTY) process.stdout.write(`\r  ${text}\x1b[K\n`);
   else console.log(`  ${text}`);
 }
 
@@ -54,6 +63,7 @@ async function fetchChannel(ref) {
   if (!uploads) throw new Error(`Channel ${ref.handle || ref.id} has no uploads playlist.`);
   const title = ch.snippet?.title || ref.handle || ch.id;
   const handle = ch.snippet?.customUrl || ref.handle || null;
+  log(`Channel "${title}" (${handle || 'no handle'}) id=${ch.id} uploads=${uploads}`);
 
   // 1 unit per 50 videos
   const items = [];
@@ -71,7 +81,11 @@ async function fetchChannel(ref) {
     for (const it of page.items || []) {
       const videoId = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId;
       const t = it.snippet?.title || '';
-      if (!videoId || !t || t === 'Private video' || t === 'Deleted video') { skipped++; continue; }
+      if (!videoId || !t || t === 'Private video' || t === 'Deleted video') {
+        log(`  skip ${videoId || '(no id)'}: ${t || '(no title)'}`);
+        skipped++;
+        continue;
+      }
       items.push({
         videoId,
         title: yt.decodeEntities(t),
@@ -88,8 +102,11 @@ async function fetchChannel(ref) {
   // Durations, for display only: 1 unit per 50 videos. Never drop anything based on them.
   for (let i = 0; i < items.length; i += 50) {
     const batch = items.slice(i, i + 50);
+    log(`GET videos (durations) for ${batch.length} id(s)`);
+    const t = Date.now();
     const d = await yt.durations(KEY, batch.map((v) => v.videoId));
     units += 1;
+    log(`  → ${d.size} duration(s) in ${Date.now() - t} ms · ${fmt(units)} unit(s) used so far`);
     for (const v of batch) v.duration = d.get(v.videoId) ?? null;
     progress(`${title}: durations ${fmt(Math.min(i + 50, items.length))} / ${fmt(items.length)}…`);
   }
@@ -121,6 +138,7 @@ async function main() {
     console.log('  CATALOG_CHANNELS=https://www.youtube.com/@SomeKaraokeChannel,@AnotherChannel\n');
     process.exit(1);
   }
+  log(`Channels from .env: ${raw.join(', ')}`);
   const refs = [];
   let bad = false;
   for (const r of raw) {
@@ -141,7 +159,7 @@ async function main() {
     const { channel, items } = await fetchChannel(ref);
     channels.push(channel);
     for (const v of items) {
-      if (seen.has(v.videoId)) { dupes++; continue; }
+      if (seen.has(v.videoId)) { log(`  duplicate ${v.videoId}: ${v.title}`); dupes++; continue; }
       seen.add(v.videoId);
       videos.push(v);
     }
@@ -153,6 +171,7 @@ async function main() {
   const tmp = `${FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(catalog));
   fs.renameSync(tmp, FILE);
+  log(`Wrote ${FILE} (${fmt(fs.statSync(FILE).size)} bytes)`);
 
   const secs = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`\n✅ Saved ${fmt(videos.length)} songs from ${channels.length} channel${channels.length === 1 ? '' : 's'} to data/catalog.json`);
@@ -164,6 +183,7 @@ async function main() {
 main().catch((err) => {
   if (process.stdout.isTTY) process.stdout.write('\n');
   console.error(`\n✖ ${explain(err)}`);
+  if (VERBOSE && err.stack) console.error(err.stack);
   console.error(`  API units used before stopping: ${fmt(units)}. data/catalog.json was not changed.\n`);
   process.exit(1);
 });

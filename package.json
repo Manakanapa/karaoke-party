@@ -5,7 +5,8 @@
   "main": "server.js",
   "private": true,
   "scripts": {
-    "start": "node server.js",
+    "start": "(node scripts/build-catalog.js --verbose || echo Catalogue update failed - starting with the existing catalogue.) && node server.js",
+    "serve": "node server.js",
     "catalog": "node scripts/build-catalog.js",
     "test": "node lib/youtube.test.js && node lib/catalog.test.js && node lib/catalog-channels.test.js"
   },
