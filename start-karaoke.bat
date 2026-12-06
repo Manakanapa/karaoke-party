@@ -7,6 +7,14 @@ if not exist node_modules (
   call npm install --omit=dev
 )
 
+echo Updating song catalogue...
+call npm run catalog
+if errorlevel 1 (
+  echo.
+  echo WARNING: Catalogue update failed - starting with the existing catalogue.
+  timeout /t 5 >nul
+)
+
 start "Karaoke Server" cmd /k node server.js
 
 REM Give the server a moment to start
